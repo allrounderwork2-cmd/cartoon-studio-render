@@ -1,0 +1,148 @@
+name: Render Cartoon Studio Episode (18x Node Chrome CDP Ultra)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: cartoon-studio-render
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      slices: ${{ steps.cfg.outputs.slices }}
+      fps: ${{ steps.cfg.outputs.fps }}
+      crf: ${{ steps.cfg.outputs.crf }}
+      preset: ${{ steps.cfg.outputs.preset }}
+      out_name: ${{ steps.cfg.outputs.out_name }}
+      use_rhubarb: ${{ steps.cfg.outputs.use_rhubarb }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: |
+          python3 -c '
+          import json, os
+          cfg = json.load(open("job_config.json"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("slices=" + json.dumps(cfg["slices"], separators=(",", ":")) + "\n")
+              f.write("fps=" + str(cfg["fps"]) + "\n")
+              f.write("crf=" + str(cfg["crf"]) + "\n")
+              f.write("preset=" + str(cfg["preset"]) + "\n")
+              f.write("out_name=" + cfg["out_name"] + "\n")
+              f.write("use_rhubarb=" + ("true" if cfg.get("use_rhubarb", True) else "false") + "\n")
+          '
+      - name: Generate Rhubarb Lip-Sync Visemes Once
+        if: steps.cfg.outputs.use_rhubarb == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq ffmpeg unzip curl
+          curl -sL https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip -o /tmp/rhubarb.zip
+          unzip -q /tmp/rhubarb.zip -d /tmp/rhubarb
+          sudo mv /tmp/rhubarb/*/rhubarb /usr/local/bin/
+          sudo mv /tmp/rhubarb/*/res /usr/local/bin/
+          python3 prepare_rhubarb.py --pack pack.zip --out visemes_out/visemes.json
+      - name: Upload Shared Visemes Artifact
+        if: steps.cfg.outputs.use_rhubarb == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-visemes
+          path: visemes_out/visemes.json
+          retention-days: 1
+          compression-level: 0
+
+  render_slices:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download Shared Visemes
+        if: needs.prepare.outputs.use_rhubarb == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: shared-visemes
+          path: /tmp/shared_visemes
+      - name: Install FFmpeg + Bengali Fonts + playwright-core + Verify Pre-installed Chrome
+        timeout-minutes: 4
+        run: |
+          sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y -qq ffmpeg fonts-noto-core
+          npm install --no-save --silent playwright-core
+          if command -v google-chrome >/dev/null 2>&1; then
+            echo "PRE-INSTALLED CHROME: $(google-chrome --version)"
+          else
+            echo "google-chrome not found, installing Playwright chromium..."
+            npx playwright-core install chromium
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a npx playwright-core install-deps chromium
+          fi
+      - name: Prepare & Render Slice ${{ matrix.id }} (${{ needs.prepare.outputs.fps }}fps CRF ${{ needs.prepare.outputs.crf }})
+        run: |
+          python3 prep_slice.py \
+            --pack pack.zip \
+            --config job_config.json \
+            --part "${{ matrix.part }}" \
+            --total-parts "${{ matrix.total_parts }}" \
+            --slice-id "${{ matrix.id }}" \
+            --visemes "/tmp/shared_visemes/visemes.json" \
+            --work-dir /tmp/slice_work
+          node render_html_chunk.mjs \
+            --info /tmp/slice_work/slice_info.json \
+            --out "out_slice/${{ matrix.id }}.mp4" \
+            --meta "out_slice/${{ matrix.id }}_meta.json" \
+            --crf "${{ needs.prepare.outputs.crf }}" \
+            --preset "${{ needs.prepare.outputs.preset }}"
+      - name: Upload Slice Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sl-${{ matrix.id }}
+          path: out_slice/*
+          retention-days: 1
+          compression-level: 0
+
+  merge_master:
+    needs: [prepare, render_slices]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg
+        timeout-minutes: 4
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            for i in 1 2 3; do
+              sudo apt-get -o Acquire::http::Timeout=20 update -qq && sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq ffmpeg && break
+              sleep 5
+            done
+          fi
+          ffmpeg -version | head -n 1
+      - name: Download All Rendered Slices
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sl-*
+          merge-multiple: true
+          path: rendered_slices
+      - name: Lossless Video Concat + Master Audio to 320k AAC Merge
+        run: |
+          python3 merge_master_gha.py \
+            --pack pack.zip \
+            --config job_config.json \
+            --slices-dir rendered_slices \
+            --out-dir master_out
+      - name: Upload Final Master MP4 + Benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: master-video
+          path: master_out/*
+          retention-days: 3
+          compression-level: 0

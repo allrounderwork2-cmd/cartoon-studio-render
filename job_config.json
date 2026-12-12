@@ -1,0 +1,39 @@
+{
+  "project": "_tmp_ch02_20s",
+  "layout": "manifest",
+  "needs_webgl": true,
+  "html_rel": "index.html",
+  "master_audio_arc": "audio/master_mix.mp3",
+  "audio_mode": "Direct MP3 master (zero bloat, single AAC mux)",
+  "duration": 20.0,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "crf": 18,
+  "preset": "fast",
+  "use_rhubarb": false,
+  "out_name": "Ch02_FarHorizons_20s_Test.mp4",
+  "slices": [
+    {
+      "id": "p00",
+      "part": 0,
+      "total_parts": 4
+    },
+    {
+      "id": "p01",
+      "part": 1,
+      "total_parts": 4
+    },
+    {
+      "id": "p02",
+      "part": 2,
+      "total_parts": 4
+    },
+    {
+      "id": "p03",
+      "part": 3,
+      "total_parts": 4
+    }
+  ],
+  "pushed_at": "2026-12-12 21:49:28"
+}
